@@ -65,6 +65,11 @@ Add the following Secrets to your GitHub Repository (**Settings > Secrets and va
 | `VPS_HOST` | Your VPS IP Address. |
 | `VPS_USER` | SSH Username (e.g., `root`). |
 | `VPS_SSH_KEY` | Your private SSH key (must correspond to `~/.ssh/authorized_keys` on VPS). |
+| `VITE_GOOGLE_CLIENT_ID` | Google OAuth client id; baked into the frontend image and written to the VPS `.env` as `GOOGLE_CLIENT_ID`. |
+| `JWT_SECRET` | Session signing secret (`openssl rand -hex 32`). The backend refuses to start in production without it. |
+| `LETSENCRYPT_EMAIL` | Contact email for Let's Encrypt certificates. |
+
+Note: every deploy rewrites `~/chess-app/.env` on the VPS from these secrets, so change values here, not on the server.
 
 ## 5. First Deployment
 1. Copy the root `docker-compose.yml` to `~/chess-app/docker-compose.yml` on your VPS.
@@ -84,6 +89,14 @@ When you change endgame or Polgar JSON content:
 
 The Docker volume mounted at `/app/data` is for `chess.db` persistence. Training content should come from the image, not from that mutable volume.
 
+### Runtime and security notes
+
+- Images use Node.js 24. The backend container starts as root only to `chown` the `/app/data` volume (older volumes were root-owned), then runs the server as the unprivileged `node` user.
+- The backend trusts one proxy hop (Traefik) for client IPs, which the per-IP rate limits rely on. Override with `TRUST_PROXY` if the proxy chain changes.
+- Stockfish runs at most `STOCKFISH_MAX_CONCURRENT` processes at once (default 4); extra requests queue briefly, then get `503`.
+- The auth cookie is `HttpOnly`, `Secure`, `SameSite=Lax`. That works because the SPA and `/api` share one origin. Serving the API from a different site would need a different setup.
+- The frontend Nginx config (`frontend/nginx.conf`) sets security headers and a **report-only** Content-Security-Policy. After checking that Google Sign-In shows no CSP violations in the browser console, rename the header to `Content-Security-Policy` to enforce it.
+
 ---
 
 ## Local Development
@@ -102,4 +115,4 @@ cd frontend
 npm install
 npm run dev
 ```
-Vite will proxy requests to `http://localhost:3001` if configured (check `vite.config.ts`).
+On `localhost` the frontend calls `http://localhost:3001` directly (see `API_BASE` in `frontend/src/engine/eval.ts`); on other hosts it uses `/api`, which the Vite dev proxy forwards to the backend.

@@ -13,6 +13,8 @@ export interface GameState {
   endgameInfo: EndgamePosition | null;
   selectedPolgarType: string;
   selectedEndgameLevel: string;
+  pgn?: string;
+  moveTimes?: number[];
 }
 
 const STORAGE_KEY = 'chess_game_state';
@@ -48,6 +50,10 @@ function parseSavedState(saved: string): GameState | null {
     endgameInfo: parsed.endgameInfo ?? null,
     selectedPolgarType: typeof parsed.selectedPolgarType === 'string' ? parsed.selectedPolgarType : 'Mate in One',
     selectedEndgameLevel: typeof parsed.selectedEndgameLevel === 'string' ? parsed.selectedEndgameLevel : 'beginner_class_d',
+    pgn: typeof parsed.pgn === 'string' ? parsed.pgn : undefined,
+    moveTimes: Array.isArray(parsed.moveTimes) && parsed.moveTimes.every((value) => Number.isFinite(value) && value >= 0)
+      ? parsed.moveTimes
+      : undefined,
   };
 }
 

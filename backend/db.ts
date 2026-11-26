@@ -19,12 +19,14 @@ interface ChangeResult {
 
 const Database = require('better-sqlite3') as new (filename: string) => DatabaseLike;
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+// CHESS_DATA_DIR lets tests (and deployments) point the SQLite file somewhere other than ./data.
+const DATA_DIR = process.env.CHESS_DATA_DIR || path.join(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const db = new Database(path.join(DATA_DIR, 'chess.db'));
 
-// Enable WAL mode for better concurrent read performance
+// Wait for locks instead of failing immediately, then enable WAL for better concurrent reads.
+db.pragma('busy_timeout = 5000');
 db.pragma('journal_mode = WAL');
 
 // --- Schema ---

@@ -67,14 +67,14 @@ export function usePuzzles({
     setIsPuzzleResolved(false);
   }, []);
 
-  const handlePuzzleMove = useCallback(async (from: Square, to: Square) => {
+  const handlePuzzleMove = useCallback(async (from: Square, to: Square, promotion?: PieceType) => {
     if (!currentPuzzle || isPuzzleReplying || isPuzzleResolved) return;
 
     const mateInTheme = currentPuzzle.themes.find(theme => /^Mate in (Two|Three)$/i.test(theme));
     const allowedPlayerMoves = mateInTheme?.includes('Three') ? 3 : mateInTheme?.includes('Two') ? 2 : null;
 
     if (allowedPlayerMoves) {
-      const result = makeMove(from, to);
+      const result = makeMove(from, to, promotion);
       if (!result.success) return;
 
       const nextPlayerMoveCount = puzzleStep + 1;
@@ -149,14 +149,19 @@ export function usePuzzles({
       return;
     }
 
-    const expectedMove = currentPuzzle.solution[puzzleStep];
-    const moveUCI = from + to;
+    const expectedMove = currentPuzzle.solution[puzzleStep] ?? '';
+    const moveUCI = `${from}${to}${promotion ?? ''}`;
+    // Solutions encode promotions with the piece suffix, e.g. "f7f8q".
+    const matchesSolution = moveUCI === expectedMove;
+    const isFinalStep = puzzleStep === currentPuzzle.solution.length - 1;
+    // A different move that also mates is just as correct on the last step (e.g. alternate mate-in-one).
+    const deliversMate = isFinalStep && !matchesSolution && game.wouldCheckmate(from, to, promotion);
 
-    if (moveUCI === expectedMove) {
-      const result = makeMove(from, to);
+    if (matchesSolution || deliversMate) {
+      const result = makeMove(from, to, promotion);
       if (result.success) {
-        const nextStep = puzzleStep + 1;
-        setPuzzleStep((prev: number) => prev + 1);
+        const nextStep = deliversMate ? currentPuzzle.solution.length : puzzleStep + 1;
+        setPuzzleStep(nextStep);
         syncState();
 
         if (nextStep === currentPuzzle.solution.length) {

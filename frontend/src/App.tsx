@@ -98,8 +98,9 @@ function App() {
   const [stockfishEval, setStockfishEval] = useState<{ score: number, mate: number | null }>({ score: 0, mate: null });
   const [hintText, setHintText] = useState<string | null>(null);
   const [isHintLoading, setIsHintLoading] = useState(false);
-  const [showEndgameTheory, setShowEndgameTheory] = useState(false);
-  const [moveTimes, setMoveTimes] = useState<number[]>([]);
+  // Theory visibility is tied to one endgame id, so loading a new endgame hides it automatically.
+  const [endgameTheoryShownFor, setEndgameTheoryShownFor] = useState<string | null>(null);
+  const [moveTimes, setMoveTimes] = useState<number[]>(() => initialData?.moveTimes ?? []);
   const [currentMoveElapsedMs, setCurrentMoveElapsedMs] = useState(0);
   const reportedEndgameResult = useRef<string | null>(null);
   const activeSessionRef = useRef(0);
@@ -144,7 +145,7 @@ function App() {
   // Initial load
   useEffect(() => {
     if (initialData?.fen) {
-      loadGame(initialData.fen);
+      loadGame(initialData.fen, initialData.pgn);
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -194,10 +195,12 @@ function App() {
       puzzleStep,
       endgameInfo,
       selectedPolgarType,
-      selectedEndgameLevel
+      selectedEndgameLevel,
+      pgn: game.pgn(),
+      moveTimes,
     };
     saveState(state);
-  }, [history, isSetup, gameMode, playerColor, skillLevel, currentPuzzle, puzzleStep, endgameInfo, selectedPolgarType, selectedEndgameLevel, saveState, clearState, game]);
+  }, [history, isSetup, gameMode, playerColor, skillLevel, currentPuzzle, puzzleStep, endgameInfo, selectedPolgarType, selectedEndgameLevel, saveState, clearState, game, moveTimes]);
 
   // Trigger evaluation whenever history changes
   useEffect(() => {
@@ -214,19 +217,23 @@ function App() {
   useEffect(() => {
     if (gameMode !== 'bot' || isSetup || game.isGameOver()) {
       moveStartedAtRef.current = null;
-      setCurrentMoveElapsedMs(0);
       return;
     }
 
     moveStartedAtRef.current = Date.now();
-    setCurrentMoveElapsedMs(0);
 
-    const timer = window.setInterval(() => {
+    const tick = () => {
       if (moveStartedAtRef.current === null) return;
       setCurrentMoveElapsedMs(Date.now() - moveStartedAtRef.current);
-    }, MOVE_TIMER_TICK_MS);
+    };
+    // First tick runs async so the display resets to ~0 without a synchronous setState in the effect.
+    const firstTick = window.setTimeout(tick, 0);
+    const timer = window.setInterval(tick, MOVE_TIMER_TICK_MS);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(firstTick);
+      window.clearInterval(timer);
+    };
   }, [gameMode, history.length, isSetup, status.state, game]);
 
   // Auto-hide feedback after 5 seconds
@@ -239,7 +246,6 @@ function App() {
 
   useEffect(() => {
     reportedEndgameResult.current = null;
-    setShowEndgameTheory(false);
   }, [endgameInfo?.id]);
 
   useEffect(() => {
@@ -276,7 +282,9 @@ function App() {
     } else {
       result = 'draw';
     }
-    void saveGame({ botRating: botElo, playerColor, result, moves, moveTimes });
+    // The API rejects games whose moveTimes length differs from moves (e.g. after a reload).
+    const alignedMoveTimes = moves.map((_, index) => moveTimes[index] ?? 0);
+    void saveGame({ botRating: botElo, playerColor, result, moves, moveTimes: alignedMoveTimes });
   }, [status, gameMode, isSetup, user, playerColor, botElo, game, moveTimes]);
 
   const handleSquareClick = useCallback(
@@ -352,19 +360,30 @@ function App() {
           return;
         }
 
+        // Puzzle moves must be checked against the solution whether clicked or dragged.
+        if (gameMode === 'polgar' && currentPuzzle) {
+          void handlePuzzleMove(source, target);
+          return;
+        }
+
         commitMove(source, target);
       }
     },
-    [gameMode, playerColor, game, commitMove, setLegalMoves, setSelectedSquare]
+    [gameMode, playerColor, game, commitMove, setLegalMoves, setSelectedSquare, currentPuzzle, handlePuzzleMove]
   );
 
   const handlePromotion = useCallback(
     (pieceType: PieceType) => {
       if (!pendingPromotion) return;
-      commitMove(pendingPromotion.from, pendingPromotion.to, pieceType);
+      const { from, to } = pendingPromotion;
       setPendingPromotion(null);
+      if (gameMode === 'polgar' && currentPuzzle) {
+        void handlePuzzleMove(from, to, pieceType);
+        return;
+      }
+      commitMove(from, to, pieceType);
     },
-    [pendingPromotion, commitMove]
+    [pendingPromotion, commitMove, gameMode, currentPuzzle, handlePuzzleMove]
   );
 
   const handleStartGame = async (mode: GameMode, color: 'w' | 'b', level: number, elo: number, polgarType?: string) => {
@@ -517,8 +536,9 @@ function App() {
   }, []);
 
   const handleToggleEndgameTheory = useCallback(() => {
-    setShowEndgameTheory((prev) => !prev);
-  }, []);
+    const id = endgameInfo?.id ?? null;
+    setEndgameTheoryShownFor((prev) => (prev === id ? null : id));
+  }, [endgameInfo?.id]);
 
   const handleLogout = useCallback(() => {
     beginSession();
@@ -554,6 +574,7 @@ function App() {
   const isTrainingLocked = (isMateLinePuzzle && (isPuzzleReplying || isPuzzleResolved || game.turn() !== playerColor))
     || ((gameMode === 'bot' || gameMode === 'endgame') && game.turn() !== playerColor);
   const endgameTheory = getEndgameTheory(endgameInfo);
+  const isEndgameTheoryShown = !!endgameInfo && endgameTheoryShownFor === endgameInfo.id;
   const isReviewDueEndgame = gameMode === 'endgame' && selectedEndgameLevel === 'review_due';
 
   return (
@@ -637,7 +658,7 @@ function App() {
                   )}
                   {gameMode === 'endgame' && endgameTheory && (
                     <button className="theory-btn" onClick={handleToggleEndgameTheory}>
-                      {showEndgameTheory ? 'Hide Theory' : 'Show Theory'}
+                      {isEndgameTheoryShown ? 'Hide Theory' : 'Show Theory'}
                     </button>
                   )}
               </div>
@@ -656,7 +677,7 @@ function App() {
                   <p>{endgameInfo.description}</p>
                 </div>
               )}
-              {gameMode === 'endgame' && endgameTheory && showEndgameTheory && (
+              {gameMode === 'endgame' && endgameTheory && isEndgameTheoryShown && (
                 <div className="endgame-info theory-card">
                   <h3>{endgameTheory.title}</h3>
                   <p>{endgameTheory.overview}</p>
@@ -780,7 +801,7 @@ function App() {
 
       {pendingPromotion && (
         <PromotionDialog
-          color={game.turn() === 'w' ? 'b' : 'w'}
+          color={game.turn()}
           onSelect={handlePromotion}
         />
       )}

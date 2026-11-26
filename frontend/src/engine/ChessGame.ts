@@ -14,6 +14,17 @@ export class ChessGame {
         );
     }
 
+    /** True if the move is legal and checkmates, without changing the position. */
+    wouldCheckmate(from: Square, to: Square, promotion?: PieceType): boolean {
+        const probe = new Chess(this.chess.fen());
+        try {
+            probe.move({ from, to, promotion });
+        } catch {
+            return false;
+        }
+        return probe.isCheckmate();
+    }
+
     getLegalMoves(square: Square): Square[] {
         const moves = this.chess.moves({ square, verbose: true });
         return moves.map((m) => m.to as Square);
@@ -82,6 +93,15 @@ export class ChessGame {
 
     load(fen: string): void {
         this.chess.load(fen);
+    }
+
+    /** PGN including move history (and a FEN header when the start position is custom). */
+    pgn(): string {
+        return this.chess.pgn();
+    }
+
+    loadPgn(pgn: string): void {
+        this.chess.loadPgn(pgn);
     }
 
     needsPromotion(from: Square, to: Square): boolean {

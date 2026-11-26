@@ -4,12 +4,41 @@ import { findOrCreateUser } from './db';
 import type { AuthUser, RequestLike, ResponseLike } from './types';
 
 const jwt = require('jsonwebtoken') as {
-  sign(payload: AuthUser, secret: string, options: { expiresIn: string }): string;
-  verify(token: string, secret: string): AuthUser;
+  sign(payload: AuthUser, secret: string, options: { expiresIn: string; algorithm: 'HS256' }): string;
+  verify(token: string, secret: string, options: { algorithms: ['HS256'] }): AuthUser;
 };
 
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const COOKIE_NAME = 'chess_token';
+
+function cookieOptions(): Record<string, unknown> {
+  // The SPA and API share one origin in production (Traefik routes /api), so
+  // SameSite=Lax works and keeps the cookie off cross-site POST/DELETE requests.
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+  };
+}
+
+/** Reads the JWT from `Authorization: Bearer` or the auth cookie and verifies it. */
+export function verifyRequestToken(req: RequestLike): AuthUser | null {
+  const authHeader = req.headers?.authorization;
+  const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+    ? authHeader.slice('Bearer '.length).trim()
+    : null;
+  const token = bearer || readCookieToken(req);
+  const secret = process.env.JWT_SECRET;
+  if (!token || !secret) return null;
+
+  try {
+    const user = jwt.verify(token, secret, { algorithms: ['HS256'] });
+    return typeof user?.id === 'number' ? user : null;
+  } catch {
+    return null;
+  }
+}
 
 export function readCookieToken(req: RequestLike): string | null {
   const cookieHeader = req.headers?.cookie;
@@ -18,20 +47,20 @@ export function readCookieToken(req: RequestLike): string | null {
   for (const item of cookies) {
     const [rawName, ...valueParts] = item.trim().split('=');
     if (rawName === COOKIE_NAME) {
-      return decodeURIComponent(valueParts.join('='));
+      try {
+        return decodeURIComponent(valueParts.join('='));
+      } catch {
+        return null;
+      }
     }
   }
   return null;
 }
 
 function setAuthCookie(res: ResponseLike, token: string): void {
-  const isProd = process.env.NODE_ENV === 'production';
   res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
+    ...cookieOptions(),
     maxAge: 30 * 24 * 60 * 60 * 1000,
-    path: '/',
   });
 }
 
@@ -57,7 +86,7 @@ export async function googleLogin(req: RequestLike<{ credential?: string }>, res
     });
 
     const payload = ticket.getPayload() as TokenPayload | undefined;
-    if (!payload?.sub || !payload.email) {
+    if (!payload?.sub || !payload.email || payload.email_verified === false) {
       return res.status(401).json({ error: 'Invalid Google token' });
     }
 
@@ -71,7 +100,7 @@ export async function googleLogin(req: RequestLike<{ credential?: string }>, res
     const token = jwt.sign(
       { id: user.id, email: user.email, name: user.name, avatar: user.avatar },
       process.env.JWT_SECRET,
-      { expiresIn: '30d' },
+      { expiresIn: '30d', algorithm: 'HS256' },
     );
 
     setAuthCookie(res, token);
@@ -84,33 +113,17 @@ export async function googleLogin(req: RequestLike<{ credential?: string }>, res
 
 /**
  * GET /auth/me
- * Returns the current user from their JWT. Requires Authorization: Bearer <token>.
+ * Returns the current user from their JWT (auth cookie or Authorization: Bearer).
  */
 export function getMe(req: RequestLike, res: ResponseLike): ResponseLike {
-  const authHeader = req.headers?.authorization;
-  const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-    ? authHeader.split(' ')[1]
-    : null;
-  const token = bearer || readCookieToken(req);
-  if (!token) {
-    return res.status(401).json({ error: 'No token provided' });
-  }
-
-  try {
-    const user = jwt.verify(token, process.env.JWT_SECRET ?? '');
-    return res.json({ user: { id: user.id, email: user.email, name: user.name, avatar: user.avatar } });
-  } catch {
+  const user = verifyRequestToken(req);
+  if (!user) {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
+  return res.json({ user: { id: user.id, email: user.email, name: user.name, avatar: user.avatar } });
 }
 
 export function logout(_req: RequestLike, res: ResponseLike): ResponseLike {
-  const isProd = process.env.NODE_ENV === 'production';
-  res.clearCookie(COOKIE_NAME, {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
-    path: '/',
-  });
+  res.clearCookie(COOKIE_NAME, cookieOptions());
   return res.json({ ok: true });
 }

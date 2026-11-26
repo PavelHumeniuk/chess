@@ -7,8 +7,10 @@ A full-stack chess training application featuring SRS-based (Spaced Repetition S
 ## 🏗️ Project Structure
 
 This project is a monorepo consisting of:
--   **`/frontend`**: React + Vite application with TypeScript and Tailwind (or CSS).
--   **`/backend`**: TypeScript Node.js/Express server providing chess puzzles and Stockfish analysis.
+-   **`/frontend`**: React 19 + Vite + TypeScript (plain CSS), served by Nginx in production.
+-   **`/backend`**: TypeScript Node.js/Express server providing Google sign-in, SQLite-backed puzzle progress and game history, and Stockfish analysis.
+
+Requirements: Node.js 24 (what CI and the Docker images use) and a local `stockfish` binary on `PATH` (or set `STOCKFISH_PATH`).
 
 ---
 
@@ -21,6 +23,8 @@ You can now run shortcuts from the root directory to manage both services simult
 npm run install:all
 ```
 
+Copy `.env.example` to `backend/.env` and `frontend/.env.example` to `frontend/.env`, then fill in the Google client id and a JWT secret.
+
 ### 2. Run both services in development mode
 This will start the frontend on `localhost:5173` and the backend on `localhost:3001` using `concurrently`.
 ```bash
@@ -31,8 +35,9 @@ npm run dev
 If you need to run only one part of the app:
 - **Frontend Only**: `npm run dev:frontend`
 - **Backend Only**: `npm run dev:backend`
-- **Tests (Frontend)**: `npm run test:frontend`
+- **Tests (Frontend)**: `npm run test:frontend` (watch mode; add `-- --run` for one pass)
 - **Lint (Frontend)**: `npm run lint:frontend`
+- **Backend lint / tests**: `cd backend && npm run lint && npm test` (tests use a temporary SQLite file, never `backend/data/chess.db`)
 
 ---
 
@@ -59,9 +64,9 @@ Important deployment detail:
 
 ---
 
-## 📝 Planned Features (Current Roadmap)
--   [ ] **Google OAuth 2.0**: Log in to sync your progress across devices.
--   [ ] **SQLite Persistence**: User-specific puzzle progress and stats stored in a persistent database.
+## 📝 Roadmap
+-   [x] **Google OAuth 2.0**: Log in to sync your progress across devices.
+-   [x] **SQLite Persistence**: User-specific puzzle progress, SRS scheduling and saved bot games.
 -   [ ] **Comprehensive Stats**: Track your learning progress with deep analytics.
 
-Refer to [plan.md](./plan.md) for the detailed implementation steps of the upcoming auth and database features.
+[plan.md](./plan.md) is the original auth/database design doc, kept for history.

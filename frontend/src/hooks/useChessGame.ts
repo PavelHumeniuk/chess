@@ -26,8 +26,19 @@ export function useChessGame() {
     syncState();
   }, [game, syncState]);
 
-  const loadGame = useCallback((fen: string) => {
-    game.load(fen);
+  // Restoring from PGN keeps the move history (needed to save/replay resumed games);
+  // fall back to the bare FEN if the PGN is missing or does not reach that position.
+  const loadGame = useCallback((fen: string, pgn?: string) => {
+    let restored = false;
+    if (pgn) {
+      try {
+        game.loadPgn(pgn);
+        restored = game.fen() === fen;
+      } catch {
+        restored = false;
+      }
+    }
+    if (!restored) game.load(fen);
     syncState();
   }, [game, syncState]);
 

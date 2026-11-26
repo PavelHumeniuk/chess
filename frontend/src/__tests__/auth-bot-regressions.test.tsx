@@ -21,7 +21,7 @@ const evalMocks = vi.hoisted(() => ({
     side: 'w',
     description: 'Use the classic ladder pattern with two rooks to box the king in and finish the mate.',
   })),
-  getStockfishBestMove: vi.fn(() => Promise.resolve('e7e5')),
+  getStockfishBestMove: vi.fn((): Promise<string | null> => Promise.resolve('e7e5')),
   reportPuzzleResult: vi.fn(() => Promise.resolve()),
   getPuzzleStats: vi.fn(() => Promise.resolve(null)),
   saveGame: vi.fn(() => Promise.resolve()),

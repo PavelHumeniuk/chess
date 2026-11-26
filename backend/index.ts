@@ -17,6 +17,7 @@ import {
   upsertPuzzleProgress,
 } from './db';
 import requireAuth from './middleware/requireAuth';
+import { BusyError, createConcurrencyLimiter, createRateLimiter, parseTrustProxy, sanitizeFen } from './security';
 import type {
   EndgameRecord,
   NextFunction,
@@ -30,7 +31,7 @@ import type {
 const express = require('express') as {
   (): any;
   Router(): any;
-  json(): unknown;
+  json(options?: Record<string, unknown>): unknown;
 };
 const cors = require('cors') as (options: Record<string, unknown>) => unknown;
 
@@ -39,6 +40,8 @@ const api = express.Router();
 const port = Number(process.env.PORT || 3001);
 const STOCKFISH_PATH = process.env.STOCKFISH_PATH || 'stockfish';
 const STOCKFISH_TIMEOUT_MS = Number(process.env.STOCKFISH_TIMEOUT_MS || 8000);
+const STOCKFISH_MAX_CONCURRENT = parseIntegerInRange(process.env.STOCKFISH_MAX_CONCURRENT, 4, 1, 64);
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const DEFAULT_CORS_ORIGINS = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
@@ -49,7 +52,6 @@ const ALLOWED_ORIGINS = (process.env.CORS_ORIGIN || '')
   .map((value) => value.trim())
   .filter(Boolean);
 const CORS_ORIGINS = ALLOWED_ORIGINS.length ? ALLOWED_ORIGINS : DEFAULT_CORS_ORIGINS;
-const computeLimiterHits = new Map<string, { count: number; windowStart: number }>();
 const ENDGAME_LEVEL_ALIASES = new Map<string, string>([
   ['review_due', 'review_due'],
   ['review', 'review_due'],
@@ -103,36 +105,32 @@ export function canonicalizeEndgameLevel(level: string): string {
   return ENDGAME_LEVEL_ALIASES.get(normalized) || normalized;
 }
 
-function createComputeRateLimiter(limit = 40, windowMs = 60_000) {
-  return (req: RequestLike, res: ResponseLike, next: NextFunction): ResponseLike | void => {
-    const now = Date.now();
-    const key = req.ip || req.socket?.remoteAddress || 'unknown';
-    const existing = computeLimiterHits.get(key);
-
-    if (!existing || now - existing.windowStart > windowMs) {
-      computeLimiterHits.set(key, { count: 1, windowStart: now });
-      return next();
-    }
-
-    existing.count += 1;
-    if (existing.count > limit) {
-      return res.status(429).json({ error: 'Too many requests. Please try again later.' });
-    }
-
-    return next();
-  };
+if (IS_PRODUCTION && !process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET must be set in production');
 }
+if (IS_PRODUCTION && (process.env.JWT_SECRET || '').length < 32) {
+  console.warn('JWT_SECRET is shorter than 32 characters; generate a stronger one with `openssl rand -hex 32`.');
+}
+
+app.disable('x-powered-by');
+// Behind Traefik, req.ip must come from X-Forwarded-For or every client shares one rate-limit bucket.
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY, IS_PRODUCTION));
+app.use((_req: RequestLike, res: ResponseLike & { setHeader(name: string, value: string): void }, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 app.use(cors({
   origin(origin: string | undefined, callback: (error: Error | null, success?: boolean) => void) {
     // Non-browser clients may not send origin.
     if (!origin) return callback(null, true);
     if (CORS_ORIGINS.includes(origin)) return callback(null, true);
-    return callback(new Error('Not allowed by CORS'));
+    return callback(Object.assign(new Error('Not allowed by CORS'), { status: 403 }));
   },
   credentials: true,
 }));
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
 
 // ─── Auth Routes ─────────────────────────────────────────────────────────────
 api.post('/auth/google', googleLogin);
@@ -140,7 +138,13 @@ api.get('/auth/me', getMe);
 api.post('/auth/logout', logout);
 
 // ─── Stockfish helpers ────────────────────────────────────────────────────────
+const runWithEngineSlot = createConcurrencyLimiter(STOCKFISH_MAX_CONCURRENT, STOCKFISH_MAX_CONCURRENT * 8);
+
 function askStockfish(commands: string[], timeoutMs = STOCKFISH_TIMEOUT_MS): Promise<string> {
+  return runWithEngineSlot(() => spawnStockfish(commands, timeoutMs));
+}
+
+function spawnStockfish(commands: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const stockfish = spawn(STOCKFISH_PATH);
     let output = '';
@@ -261,27 +265,34 @@ function parseAnalyze(output: string, targetDepth: number, maxLines: number) {
 }
 
 // ─── Stockfish API ────────────────────────────────────────────────────────────
-const computeRateLimiter = createComputeRateLimiter();
-const analysisRateLimiter = createComputeRateLimiter(180, 60_000);
+const computeRateLimiter = createRateLimiter(40, 60_000);
+const analysisRateLimiter = createRateLimiter(180, 60_000);
+
+function sendEngineError(res: ResponseLike, error: unknown): ResponseLike {
+  if (error instanceof BusyError) {
+    return res.status(503).json({ error: error.message });
+  }
+  console.error(error);
+  return res.status(500).json({ error: 'Stockfish error' });
+}
 
 api.post('/eval', computeRateLimiter, async (req: RequestLike<{ fen?: string; depth?: unknown }>, res: ResponseLike) => {
-  const fen = readString(req.body?.fen);
+  const fen = sanitizeFen(req.body?.fen);
   const depth = parseIntegerInRange(req.body?.depth, 12, 1, 18);
-  if (!fen) return res.status(400).json({ error: 'FEN is required' });
+  if (!fen) return res.status(400).json({ error: 'A valid FEN is required' });
   try {
     const output = await askStockfish(['uci', `position fen ${fen}`, `go depth ${depth}`]);
     return res.json(parseEval(output));
   } catch (error) {
-    console.error(error);
-    return res.status(500).json({ error: 'Stockfish error' });
+    return sendEngineError(res, error);
   }
 });
 
 api.post('/bestmove', computeRateLimiter, async (req: RequestLike<{ fen?: string; depth?: unknown; skillLevel?: unknown }>, res: ResponseLike) => {
-  const fen = readString(req.body?.fen);
+  const fen = sanitizeFen(req.body?.fen);
   const depth = parseIntegerInRange(req.body?.depth, 12, 1, 18);
   const skillLevel = parseIntegerInRange(req.body?.skillLevel, 20, 0, 20);
-  if (!fen) return res.status(400).json({ error: 'FEN is required' });
+  if (!fen) return res.status(400).json({ error: 'A valid FEN is required' });
   try {
     const output = await askStockfish([
       'uci',
@@ -291,16 +302,15 @@ api.post('/bestmove', computeRateLimiter, async (req: RequestLike<{ fen?: string
     ]);
     return res.json({ bestmove: parseBestMove(output) });
   } catch (error) {
-    console.error(error);
-    return res.status(500).json({ error: 'Stockfish error' });
+    return sendEngineError(res, error);
   }
 });
 
 api.post('/analyze', analysisRateLimiter, async (req: RequestLike<{ fen?: string; depth?: unknown; multiPv?: unknown }>, res: ResponseLike) => {
-  const fen = readString(req.body?.fen);
+  const fen = sanitizeFen(req.body?.fen);
   const depth = parseIntegerInRange(req.body?.depth, 12, 1, 18);
   const multiPv = parseIntegerInRange(req.body?.multiPv, 3, 1, 5);
-  if (!fen) return res.status(400).json({ error: 'FEN is required' });
+  if (!fen) return res.status(400).json({ error: 'A valid FEN is required' });
   try {
     const output = await askStockfish([
       'uci',
@@ -316,14 +326,17 @@ api.post('/analyze', analysisRateLimiter, async (req: RequestLike<{ fen?: string
       lines 
     });
   } catch (error) {
-    console.error(error);
-    return res.status(500).json({ error: 'Stockfish error' });
+    return sendEngineError(res, error);
   }
 });
 
 // ─── Puzzle Data ─────────────────────────────────────────────────────────────
 const polgarData = readJsonFile<PolgarData>('polgar_puzzles.json');
 const endgames = readJsonFile<EndgameRecord[]>('endgames.json');
+const KNOWN_PUZZLE_IDS = new Set<string>([
+  ...polgarData.problems.map((problem) => `polgar-${problem.problemid}`),
+  ...endgames.map((position) => position.id),
+]);
 
 api.get('/puzzle/endgame', requireAuth, (req: RequestLike<unknown, { level?: unknown }>, res: ResponseLike) => {
   const level = readString(req.query?.level);
@@ -360,12 +373,13 @@ api.get('/puzzle/endgame', requireAuth, (req: RequestLike<unknown, { level?: unk
   const choice = pool[Math.floor(Math.random() * pool.length)]!;
   const categoryTotal = isReviewDue
     ? filtered.length
-    : endgames.filter((position) => position.level === choice.level).length;
+    : endgames.filter((position) => canonicalizeEndgameLevel(position.level) === canonicalizeEndgameLevel(choice.level)).length;
   const categoryRemaining = isReviewDue
     ? filtered.length
     : Math.max(categoryTotal - new Set(
       progress
-        .filter((progressRow) => endgames.some((position) => position.id === progressRow.puzzle_id && position.level === choice.level))
+        .filter((progressRow) => endgames.some((position) => position.id === progressRow.puzzle_id
+          && canonicalizeEndgameLevel(position.level) === canonicalizeEndgameLevel(choice.level)))
         .map((progressRow) => progressRow.puzzle_id),
     ).size, 0);
 
@@ -492,8 +506,11 @@ function persistProgressResult(userId: number, puzzleId: string, success: boolea
 // POST /progress/:puzzleId — record a puzzle result and update SRS
 api.post('/progress/:puzzleId', requireAuth, (req: RequestLike<{ success?: unknown }, Record<string, unknown>, { puzzleId: string }>, res: ResponseLike) => {
   const puzzleId = req.params?.puzzleId || '';
-  const success = Boolean(req.body?.success);
+  const success = req.body?.success === true;
   const userId = req.user!.id;
+  if (!KNOWN_PUZZLE_IDS.has(puzzleId)) {
+    return res.status(404).json({ error: 'Unknown puzzle id' });
+  }
 
   const { nextDue } = persistProgressResult(userId, puzzleId, success);
   return res.json({ ok: true, nextDue });
@@ -528,8 +545,11 @@ api.get('/puzzle/stats', requireAuth, (req: RequestLike<unknown, { kind?: unknow
 // Legacy endpoint — kept for backwards compat; now uses DB
 api.post('/puzzle/result', requireAuth, (req: RequestLike<{ id?: unknown; success?: unknown }>, res: ResponseLike) => {
   const puzzleId = readString(req.body?.id);
-  const success = Boolean(req.body?.success);
+  const success = req.body?.success === true;
   const userId = req.user!.id;
+  if (!KNOWN_PUZZLE_IDS.has(puzzleId)) {
+    return res.status(404).json({ error: 'Unknown puzzle id' });
+  }
 
   persistProgressResult(userId, puzzleId, success);
   return res.json({ ok: true });
