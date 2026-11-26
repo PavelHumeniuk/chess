@@ -132,8 +132,14 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '100kb' }));
 
+// ─── Health ──────────────────────────────────────────────────────────────────
+// Used by the Docker healthcheck so `docker compose up --wait` fails a broken deploy.
+api.get('/health', (_req: RequestLike, res: ResponseLike) => res.json({ ok: true }));
+
 // ─── Auth Routes ─────────────────────────────────────────────────────────────
-api.post('/auth/google', googleLogin);
+// Each login triggers a Google token verification, so cap it per IP.
+const loginRateLimiter = createRateLimiter(20, 60_000);
+api.post('/auth/google', loginRateLimiter, googleLogin);
 api.get('/auth/me', getMe);
 api.post('/auth/logout', logout);
 
@@ -231,14 +237,32 @@ function parseBestMove(output: string): string | null {
   return match ? match[1] : null;
 }
 
-function parseAnalyze(output: string, targetDepth: number, maxLines: number) {
+export function parseAnalyze(output: string, targetDepth: number, maxLines: number) {
   const lines = output.split('\n');
   const results = new Map<number, { score: number; mate: number | null; pv: string[] }>();
-  
+
+  // Use the target depth, or the deepest one reached. Terminal positions only ever
+  // report "info depth 0 score mate 0" (checkmate) or "score cp 0" (stalemate).
+  let deepest = -1;
   for (const line of lines) {
-    // Only capture outputs matching our target depth (or best reached)
-    const depthMatch = line.match(/info depth (\d+)/);
-    if (!depthMatch || Number.parseInt(depthMatch[1], 10) < targetDepth) continue;
+    const depthMatch = line.match(/^info depth (\d+)/);
+    if (depthMatch) deepest = Math.max(deepest, Number.parseInt(depthMatch[1], 10));
+  }
+  const minDepth = Math.min(targetDepth, deepest);
+
+  for (const line of lines) {
+    const depthMatch = line.match(/^info depth (\d+)/);
+    if (!depthMatch || Number.parseInt(depthMatch[1], 10) < minDepth) continue;
+
+    // Depth-0 terminal lines carry a score but no multipv/pv.
+    const terminalMatch = line.match(/^info depth 0 score (cp|mate) (-?\d+)/);
+    if (terminalMatch) {
+      const value = Number.parseInt(terminalMatch[2], 10);
+      const mate = terminalMatch[1] === 'mate' ? value : null;
+      // "mate 0" means the side to move is already mated.
+      results.set(1, { score: mate === null ? value : mate > 0 ? 10000 : -10000, mate, pv: [] });
+      continue;
+    }
 
     const pvMatch = line.match(/multipv (\d+).*(score cp (-?\d+)|score mate (-?\d+)).* pv (.*)/);
     if (pvMatch) {
@@ -677,13 +701,19 @@ api.delete('/games/:id', requireAuth, (req: RequestLike<unknown, Record<string, 
 app.use('/api', api);
 app.use(api);
 
-app.use((error: { status?: number; statusCode?: number; message?: string }, _req: RequestLike, res: ResponseLike, next: NextFunction) => {
+app.use((_req: RequestLike, res: ResponseLike) => res.status(404).json({ error: 'Not found' }));
+
+app.use((error: { status?: number; statusCode?: number; message?: string; type?: string }, _req: RequestLike, res: ResponseLike, next: NextFunction) => {
   if (res.headersSent) return next(error);
 
   const status = Number(error.status || error.statusCode || 500);
-  const message = status >= 500 ? 'Internal Server Error' : (error.message || 'Request failed');
-  console.error('API error:', error);
-  return res.status(status).json({ error: message });
+  if (status >= 500) {
+    console.error('API error:', error);
+    return res.status(status).json({ error: 'Internal Server Error' });
+  }
+  // Client errors (bad JSON, CORS, oversized body): log one line, never the request body.
+  console.warn(`API client error ${status}: ${error.type || error.message || 'request failed'}`);
+  return res.status(status).json({ error: status === 400 && error.type === 'entity.parse.failed' ? 'Invalid JSON body' : (error.message || 'Request failed') });
 });
 
 // ─── Start ────────────────────────────────────────────────────────────────────

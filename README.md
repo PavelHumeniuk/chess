@@ -49,8 +49,8 @@ This project is configured for automated deployment to a VPS via GitHub Actions 
 - **Detailed Guide**: See [DEPLOY.md](./DEPLOY.md) for advanced configuration.
 
 ### Deployment Workflow:
-1.  **CI**: Every push to `main` triggers `.github/workflows/main.yml` to lint, test, and verify build for frontend and backend.
-2.  **CD**: In the same `.github/workflows/main.yml` pipeline, Docker images are built/pushed to GHCR and deployment runs via SSH.
+1.  **CI**: Every push and PR to `main` triggers `.github/workflows/main.yml` to lint, test, and verify the build for frontend and backend.
+2.  **CD**: On pushes to `main`, the same pipeline builds Docker images, pushes them to GHCR (`latest` + commit SHA), and deploys over SSH. The deploy waits for container healthchecks and fails if they don't pass.
 
 Important deployment detail:
 - The backend persists only the SQLite database in the Docker volume.

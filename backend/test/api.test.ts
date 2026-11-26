@@ -100,11 +100,13 @@ describe('backend auth and scheduling helpers', () => {
 
   it('includes the production domain in default CORS origins', async () => {
     process.env.DOMAIN = 'chess.phuman.me';
+    const { default: request } = await import('supertest');
     const appModule = await import('../index');
     const app = appModule.default || appModule;
-    const corsLayer = app._router.stack.find((layer: { name?: string }) => layer.name === 'corsMiddleware');
 
-    expect(corsLayer).toBeTruthy();
+    const allowed = await request(app).get('/api/auth/me').set('Origin', 'https://chess.phuman.me');
+    expect(allowed.headers['access-control-allow-origin']).toBe('https://chess.phuman.me');
+    expect(allowed.headers['access-control-allow-credentials']).toBe('true');
   });
 
   it('normalizes legacy and label-style endgame levels', async () => {

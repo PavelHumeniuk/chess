@@ -15,12 +15,14 @@ const EvalBar: React.FC<EvalBarProps> = ({ score: evalData, show }) => {
     const { score, mate } = evalData;
     
     // Calculate visual percentage
-    let whitePercentage = 50;
-    let displayText = "";
+    let whitePercentage: number;
+    let displayText: string;
 
     if (mate !== null) {
-        whitePercentage = mate > 0 ? 100 : 0;
-        displayText = `M${Math.abs(mate)}`;
+        // "mate 0" means the game is over: the sign of the score says who was mated.
+        const whiteWins = mate === 0 ? score > 0 : mate > 0;
+        whitePercentage = whiteWins ? 100 : 0;
+        displayText = mate === 0 ? '#' : `M${Math.abs(mate)}`;
     } else {
         const cappedScore = Math.max(-1000, Math.min(1000, score));
         whitePercentage = 50 + (cappedScore / 1000) * 50;

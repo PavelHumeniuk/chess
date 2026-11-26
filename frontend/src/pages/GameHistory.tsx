@@ -90,6 +90,7 @@ function colorLabel(color: 'w' | 'b'): string {
 }
 
 function formatScore(score: number, mate: number | null): string {
+  if (mate === 0) return '#';
   if (mate !== null) {
     return mate > 0 ? `+M${mate}` : `-M${Math.abs(mate)}`;
   }
@@ -371,16 +372,17 @@ function computeStats(games: GameRecord[]): GameStats {
   const cutoff30  = daysAgo(30);
   const cutoff365 = daysAgo(365);
 
-  // Streak (games ordered newest first from API, so reverse for streak calculation)
-  const ordered = [...games].reverse();
+  // The API returns games newest first: the current streak is the run of
+  // identical results at the start of the list, stopping at the first change.
   let currentStreak: GameStats['currentStreak'] = { type: null, count: 0 };
+  for (const g of games) {
+    if (currentStreak.type === null) currentStreak = { type: g.result, count: 1 };
+    else if (g.result === currentStreak.type) currentStreak.count++;
+    else break;
+  }
+
   let bestWinStreak = 0, cur = 0;
-  for (const g of ordered) {
-    if (currentStreak.type === null) {
-      currentStreak = { type: g.result, count: 1 };
-    } else if (g.result === currentStreak.type) {
-      currentStreak.count++;
-    }
+  for (const g of games) {
     if (g.result === 'win') { cur++; bestWinStreak = Math.max(bestWinStreak, cur); }
     else cur = 0;
   }
@@ -917,6 +919,16 @@ function GameReplay({ game, onBack, onDelete, deletingGameId }: GameReplayProps)
     () => draftMoveNotes.some((note, index) => note !== savedMoveNotes[index]),
     [draftMoveNotes, savedMoveNotes],
   );
+
+  // Leaving the replay inside the debounce window must not drop the last edit.
+  useEffect(() => () => {
+    const draft = draftMoveNotesRef.current;
+    if (draft.some((note, index) => note !== savedMoveNotesRef.current[index])) {
+      void updateGameMoveNotes(game.id, [...draft]).catch((error: unknown) => {
+        console.error('Error saving move notes on exit:', error);
+      });
+    }
+  }, [game.id]);
 
   useEffect(() => {
     if (!hasDirtyNotes) return;

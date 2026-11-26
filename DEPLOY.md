@@ -91,6 +91,8 @@ The Docker volume mounted at `/app/data` is for `chess.db` persistence. Training
 
 ### Runtime and security notes
 
+- Deploys run `docker compose up -d --wait`: the job fails if the backend (`GET /api/health`) or frontend healthcheck doesn't pass within 3 minutes, so check the Actions log, then `docker compose ps` / `docker compose logs backend` on the VPS.
+- Images are tagged `latest` and with the commit SHA. To roll back, set the backend/frontend `image:` in `~/chess-app/docker-compose.yml` to `…:<previous-sha>` and run `docker compose up -d --wait`. The next deploy overwrites that file.
 - Images use Node.js 24. The backend container starts as root only to `chown` the `/app/data` volume (older volumes were root-owned), then runs the server as the unprivileged `node` user.
 - The backend trusts one proxy hop (Traefik) for client IPs, which the per-IP rate limits rely on. Override with `TRUST_PROXY` if the proxy chain changes.
 - Stockfish runs at most `STOCKFISH_MAX_CONCURRENT` processes at once (default 4); extra requests queue briefly, then get `503`.

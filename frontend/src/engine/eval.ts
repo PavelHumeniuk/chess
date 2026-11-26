@@ -22,7 +22,7 @@ export class ApiRequestError extends Error {
 }
 
 async function parseJsonOrThrow(response: Response) {
-  let data: unknown = null;
+  let data: unknown;
   try {
     data = await response.json();
   } catch {

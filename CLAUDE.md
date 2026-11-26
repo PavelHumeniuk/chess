@@ -25,7 +25,11 @@ Backend (`cd backend`):
 
 Node 24 (CI and Docker). Stockfish must be installed locally (`STOCKFISH_PATH`, defaults to `stockfish` on PATH) for eval/bestmove/analyze endpoints. Backend env vars are listed in `.env.example`; frontend needs `VITE_GOOGLE_CLIENT_ID`. In production the backend refuses to start without `JWT_SECRET`.
 
-The husky pre-commit hook runs frontend lint and frontend tests (`--run`). CI (`.github/workflows/main.yml`) runs lint + tests for both packages, backend smoke, and frontend build; pushes to `main` then build Docker images to GHCR and deploy to the VPS via SSH (see `DEPLOY.md`).
+The husky pre-commit hook runs frontend lint and frontend tests (`--run`). CI (`.github/workflows/main.yml`) runs lint + tests for both packages, backend smoke, and frontend build; pushes to `main` then build Docker images to GHCR (tagged `latest` and the commit SHA) and deploy to the VPS via SSH with `docker compose up --wait`, which fails the job if the containers' healthchecks (`/api/health` for the backend) don't pass. See `DEPLOY.md`.
+
+CI installs with `npm ci --legacy-peer-deps`, which skips peer-only packages: anything tests import (e.g. `@testing-library/dom`) must be a direct dependency. Reproduce CI with `rm -rf node_modules && npm ci --legacy-peer-deps`.
+
+Stack: Express 5, Vitest 5, ESLint 10 (flat config). TypeScript stays on 5.9 because `typescript-eslint` doesn't support TS ≥ 6.1 yet. jest-dom is loaded via `@testing-library/jest-dom/vitest` in `src/test/setup.ts`.
 
 ## Architecture
 
@@ -34,7 +38,8 @@ The husky pre-commit hook runs frontend lint and frontend tests (`--run`). CI (`
 - `security.ts` has `sanitizeFen` (chess.js validation, returns canonical FEN), per-IP rate limiters, the engine concurrency limiter and `trust proxy` parsing. **Any client value interpolated into a UCI command must go through `sanitizeFen` or `parseIntegerInRange`**: a newline would inject arbitrary engine commands.
 - `auth.ts` `verifyRequestToken` is the single JWT check (HS256 pinned, cookie or Bearer), used by `getMe` and `middleware/requireAuth.ts`. Cookie is `SameSite=Lax`, which relies on the SPA and API sharing one origin. Routes live on one `api` router that is mounted at both `/api` and `/`, so `/api/eval` and `/eval` both work.
 - Endpoint groups: `/auth/*` (Google ID token → JWT, cookie-based), `/eval`, `/bestmove`, `/analyze` (Stockfish, rate-limited, no auth), `/puzzle/polgar`, `/puzzle/endgame`, `/puzzle/stats`, `/progress/*`, `/games` (saved game history with moves/move times). Everything except auth and engine endpoints goes through `middleware/requireAuth.ts`.
-- `db.ts` uses `better-sqlite3` with WAL; DB file is `data/chess.db` relative to **process cwd**. Tables: `users`, `puzzle_progress` (per-user SRS state), `games`. Schema is created with `CREATE TABLE IF NOT EXISTS` at startup.
+- `db.ts` uses `better-sqlite3` with WAL; DB file is `data/chess.db` relative to **process cwd** (override with `CHESS_DATA_DIR`). Tables: `users` (profile refreshed from Google on each login), `puzzle_progress` (per-user SRS state), `games`. The schema is created at startup with `CREATE TABLE IF NOT EXISTS`, and new columns are added through `ensureGameColumn`; there are no migration files. `played_at` is stored as SQLite UTC text but **returned as ISO-8601 with `Z`** (`PLAYED_AT_ISO`). Use that for any new query that returns it.
+- Engine output: `parseAnalyze` keeps lines at the requested depth, falling back to the deepest one reached. Checkmate/stalemate positions only report `info depth 0 score mate 0` / `score cp 0`; `mate: 0` means the side to move is mated, and the UI shows it as `#`.
 - Training content is static JSON in `backend/data/` (`polgar_puzzles.json`, `endgames.json`), copied into `dist/data/` on build and baked into the Docker image. Only the SQLite DB lives in the Docker volume, so content changes need a backend redeploy but no volume wipe. Puzzle ids must stay stable (`polgar-<problemid>`, `endgame-...`) because progress is keyed on them; `/progress/:puzzleId` rejects ids not present in the bundled JSON. See `TRAINING-CONTENT.md` for selection/SRS details and how to extend content.
 
 **Frontend** (`frontend/`, React 19 + Vite + Vitest/jsdom):

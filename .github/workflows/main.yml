@@ -9,15 +9,24 @@ on:
   pull_request:
     branches: [ main, master ]
 
+# Least privilege by default; the image job asks for packages:write itself.
+permissions:
+  contents: read
+
+# Never run two deploys at once; a newer push waits for the running one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
     name: Lint and Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Use Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'npm'
@@ -71,7 +80,7 @@ jobs:
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set lower case owner name
         run: |
@@ -80,27 +89,32 @@ jobs:
           OWNER: '${{ github.repository_owner }}'
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Frontend image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ./frontend
           push: true
-          tags: ghcr.io/${{ env.OWNER_LC }}/chess-frontend:latest
+          # The commit tag allows rolling back to a known image.
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/chess-frontend:latest
+            ghcr.io/${{ env.OWNER_LC }}/chess-frontend:${{ github.sha }}
           build-args: |
             VITE_GOOGLE_CLIENT_ID=${{ secrets.VITE_GOOGLE_CLIENT_ID }}
 
       - name: Build and push Backend image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ./backend
           push: true
-          tags: ghcr.io/${{ env.OWNER_LC }}/chess-backend:latest
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/chess-backend:latest
+            ghcr.io/${{ env.OWNER_LC }}/chess-backend:${{ github.sha }}
 
   deploy:
     name: Deploy to VPS
@@ -110,7 +124,7 @@ jobs:
     environment: VPS_HOST
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set lower case owner name
         run: |
@@ -143,5 +157,6 @@ jobs:
             echo "GITHUB_USERNAME=${{ env.OWNER_LC }}" >> .env
 
             docker compose pull
-            docker compose up -d
+            # --wait fails this step if a container's healthcheck never passes.
+            docker compose up -d --wait --wait-timeout 180
             docker image prune -f

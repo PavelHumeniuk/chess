@@ -152,3 +152,72 @@ describe('api hardening', () => {
     expect(response.headers['x-content-type-options']).toBe('nosniff');
   });
 });
+
+describe('engine output parsing', () => {
+  it('scores checkmated and stalemated positions instead of returning no lines', async () => {
+    const { parseAnalyze } = await import('../index');
+
+    expect(parseAnalyze('info depth 0 score mate 0\nbestmove (none)\n', 10, 2))
+      .toEqual([{ score: -10000, mate: 0, pv: [] }]);
+    expect(parseAnalyze('info depth 0 score cp 0\nbestmove (none)\n', 10, 2))
+      .toEqual([{ score: 0, mate: null, pv: [] }]);
+  });
+
+  it('keeps only lines at the target depth for normal positions', async () => {
+    const { parseAnalyze } = await import('../index');
+    const output = [
+      'info depth 1 seldepth 1 multipv 1 score cp 20 nodes 1 pv e2e4',
+      'info depth 2 seldepth 2 multipv 1 score cp 35 nodes 9 pv d2d4 d7d5',
+      'info depth 2 seldepth 2 multipv 2 score mate -3 nodes 9 pv a2a3',
+      'bestmove d2d4',
+    ].join('\n');
+
+    expect(parseAnalyze(output, 2, 2)).toEqual([
+      { score: 35, mate: null, pv: ['d2d4', 'd7d5'] },
+      { score: -10000, mate: -3, pv: ['a2a3'] },
+    ]);
+  });
+});
+
+describe('api routing and data shape', () => {
+  it('exposes a health check and JSON 404s', async () => {
+    const app = (await import('../index')).default;
+    expect((await request(app as never).get('/api/health')).body).toEqual({ ok: true });
+
+    const missing = await request(app as never).get('/api/does-not-exist');
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: 'Not found' });
+  });
+
+  it('reports malformed JSON as a 400 without echoing the body', async () => {
+    const app = (await import('../index')).default;
+    const response = await request(app as never)
+      .post('/api/eval')
+      .set('Content-Type', 'application/json')
+      .send('{bad');
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'Invalid JSON body' });
+  });
+
+  it('returns played_at as ISO-8601 UTC and syncs the Google profile', async () => {
+    const { db, findOrCreateUser, getGames, insertGame } = await import('../db');
+    const googleId = `iso-${Date.now()}`;
+    const user = findOrCreateUser(googleId, 'old@example.com', 'Old', null);
+
+    try {
+      insertGame.run({
+        userId: user.id, botRating: 800, playerColor: 'w', result: 'win',
+        movesJson: '[]', moveTimesJson: '[]', moveNotesJson: '[]', totalMoves: 0,
+      });
+      const [game] = getGames.all(user.id);
+      expect(game!.played_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+
+      const updated = findOrCreateUser(googleId, 'new@example.com', 'New', 'https://example.com/a.png');
+      expect(updated).toMatchObject({ id: user.id, email: 'new@example.com', name: 'New', avatar: 'https://example.com/a.png' });
+    } finally {
+      db.prepare('DELETE FROM games WHERE user_id = ?').run(user.id);
+      db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+    }
+  });
+});

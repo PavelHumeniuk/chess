@@ -83,6 +83,13 @@ function ensureGameColumn(columnName: string, definition: string): void {
 ensureGameColumn('move_times_json', 'TEXT');
 ensureGameColumn('move_notes_json', 'TEXT');
 
+// Game history is always read per user, newest first.
+db.exec('CREATE INDEX IF NOT EXISTS idx_games_user_played ON games (user_id, played_at DESC)');
+
+// SQLite stores CURRENT_TIMESTAMP as "YYYY-MM-DD HH:MM:SS" in UTC with no zone marker;
+// browsers parse that as local time (or reject it, in Safari), so expose ISO-8601 UTC instead.
+const PLAYED_AT_ISO = "strftime('%Y-%m-%dT%H:%M:%SZ', played_at) AS played_at";
+
 // --- Prepared Statements ---
 
 const findUserByGoogleIdStatement = db.prepare('SELECT * FROM users WHERE google_id = ?') as {
@@ -99,6 +106,12 @@ const createUserStatement = db.prepare(`
   run(googleId: string, email: string, name: string | null, avatar: string | null): RunResult;
 };
 
+const updateUserProfileStatement = db.prepare(`
+  UPDATE users SET email = ?, name = ?, avatar = ? WHERE id = ?
+`) as {
+  run(email: string, name: string | null, avatar: string | null, id: number): ChangeResult;
+};
+
 /**
  * Finds an existing user by Google ID or creates one. Returns the user row.
  */
@@ -107,6 +120,10 @@ export function findOrCreateUser(googleId: string, email: string, name: string |
   if (!user) {
     const info = createUserStatement.run(googleId, email, name, avatar);
     user = findUserByIdStatement.get(Number(info.lastInsertRowid));
+  } else if (user.email !== email || user.name !== name || user.avatar !== avatar) {
+    // Keep the profile in sync with Google (renamed account, new avatar, changed email).
+    updateUserProfileStatement.run(email, name, avatar, user.id);
+    user = { ...user, email, name, avatar };
   }
 
   if (!user) {
@@ -179,16 +196,16 @@ const insertGameStatement = db.prepare(`
 };
 
 const getGamesStatement = db.prepare(`
-  SELECT id, played_at, bot_rating, player_color, result, total_moves
+  SELECT id, ${PLAYED_AT_ISO}, bot_rating, player_color, result, total_moves
   FROM games
   WHERE user_id = ?
-  ORDER BY played_at DESC
+  ORDER BY games.played_at DESC, id DESC
 `) as {
   all(userId: number): Omit<GameRow, 'moves_json' | 'move_times_json' | 'move_notes_json'>[];
 };
 
 const getGameByIdStatement = db.prepare(`
-  SELECT id, played_at, bot_rating, player_color, result, moves_json, move_times_json, move_notes_json, total_moves
+  SELECT id, ${PLAYED_AT_ISO}, bot_rating, player_color, result, moves_json, move_times_json, move_notes_json, total_moves
   FROM games
   WHERE id = ? AND user_id = ?
 `) as {
