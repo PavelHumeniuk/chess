@@ -27,7 +27,7 @@ Node 24 (CI and Docker). Stockfish must be installed locally (`STOCKFISH_PATH`, 
 
 The husky pre-commit hook runs frontend lint and frontend tests (`--run`). CI (`.github/workflows/main.yml`) runs lint + tests for both packages, backend smoke, and frontend build; pushes to `main` then build Docker images to GHCR (tagged `latest` and the commit SHA) and deploy to the VPS via SSH with `docker compose up --wait`, which fails the job if the containers' healthchecks (`/api/health` for the backend) don't pass. See `DEPLOY.md`.
 
-CI installs with `npm ci --legacy-peer-deps`, which skips peer-only packages: anything tests import (e.g. `@testing-library/dom`) must be a direct dependency. Reproduce CI with `rm -rf node_modules && npm ci --legacy-peer-deps`.
+CI installs with `npm ci --legacy-peer-deps`, which skips peer-only packages: anything tests import (e.g. `@testing-library/dom`) must be a direct dependency. Reproduce CI with `rm -rf node_modules && npm ci --legacy-peer-deps`, and temporarily move the repo-root `node_modules` aside: Node resolves packages upward, so a stray package there (it once held `vite`) hides missing dependencies that CI, which never installs the root, will hit.
 
 Stack: Express 5, Vitest 5, ESLint 10 (flat config). TypeScript stays on 5.9 because `typescript-eslint` doesn't support TS ≥ 6.1 yet. jest-dom is loaded via `@testing-library/jest-dom/vitest` in `src/test/setup.ts`.
 
