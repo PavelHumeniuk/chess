@@ -58,18 +58,39 @@ JWT_SECRET=your-long-random-secret
 ```
 
 ## 4. CI/CD Setup (GitHub Actions)
-Add the following Secrets to your GitHub Repository (**Settings > Secrets and variables > Actions**):
+Add the following Secrets to the `VPS_HOST` **environment** of the repository (**Settings > Environments > VPS_HOST**), where the deploy jobs read them:
 
 | Secret | Description |
 | :--- | :--- |
 | `VPS_HOST` | Your VPS IP Address. |
 | `VPS_USER` | SSH Username (e.g., `root`). |
-| `VPS_SSH_KEY` | Your private SSH key (must correspond to `~/.ssh/authorized_keys` on VPS). |
+| `VPS_SSH_KEY` | Private key of the dedicated deploy key (below), not your personal key. |
 | `VITE_GOOGLE_CLIENT_ID` | Google OAuth client id; baked into the frontend image and written to the VPS `.env` as `GOOGLE_CLIENT_ID`. |
 | `JWT_SECRET` | Session signing secret (`openssl rand -hex 32`). The backend refuses to start in production without it. |
 | `LETSENCRYPT_EMAIL` | Contact email for Let's Encrypt certificates. |
 
 Note: every deploy rewrites `~/chess-app/.env` on the VPS from these secrets, so change values here, not on the server.
+
+### Deploy key
+Use a key that exists only for this CI job:
+```bash
+ssh-keygen -t ed25519 -N "" -C "chess-deploy (GitHub Actions)" -f ~/.ssh/chess_deploy
+ssh-copy-id -i ~/.ssh/chess_deploy.pub root@YOUR_VPS_IP
+gh secret set VPS_SSH_KEY -R PavelHumeniuk/chess --env VPS_HOST < ~/.ssh/chess_deploy
+```
+To revoke it, delete the `chess-deploy` line from `/root/.ssh/authorized_keys` on the server.
+
+### How the deploy job reaches the server
+- Plain `ssh`/`scp` on the runner, no third-party SSH actions, so the private key never
+  reaches code we don't control. All actions are pinned to commit SHAs.
+- The server is verified against [`deploy/known_hosts`](deploy/known_hosts)
+  (`StrictHostKeyChecking yes`). If the server is rebuilt and its host keys change,
+  the deploy fails until that file is updated (check fingerprints against the server console):
+  ```bash
+  ssh-keyscan -t ed25519,ecdsa,rsa YOUR_VPS_IP | grep -v '^#' | sort > deploy/known_hosts
+  ```
+- [`deploy/remote-deploy.sh`](deploy/remote-deploy.sh) runs on the server; secrets reach it
+  over SSH stdin and the `.env` it writes is readable only by its owner.
 
 ## 5. First Deployment
 1. Copy the root `docker-compose.yml` to `~/chess-app/docker-compose.yml` on your VPS.

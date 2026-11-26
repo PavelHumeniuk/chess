@@ -43,10 +43,10 @@ JWT_SECRET=your-long-random-secret
 ```
 
 ### 4. GitHub Secrets
-Go to your **GitHub Repo > Settings > Secrets > Actions** and add:
+Go to your **GitHub Repo > Settings > Environments > VPS_HOST** and add these environment secrets:
 - `VPS_HOST`: Your VPS IP.
 - `VPS_USER`: `root` (or your sudo user).
-- `VPS_SSH_KEY`: Your private SSH key.
+- `VPS_SSH_KEY`: the dedicated deploy key `~/.ssh/chess_deploy` (see "Deploy key" in DEPLOY.md), not your personal key.
 - `VITE_GOOGLE_CLIENT_ID`: Your Google OAuth Client ID.
 - `JWT_SECRET`: A long random string for session security.
 - `DOMAIN`: `chess.phuman.me`

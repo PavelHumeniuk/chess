@@ -23,10 +23,12 @@ jobs:
     name: Lint and Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Use Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -80,7 +82,9 @@ jobs:
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set lower case owner name
         run: |
@@ -89,14 +93,14 @@ jobs:
           OWNER: '${{ github.repository_owner }}'
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push Frontend image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./frontend
           push: true
@@ -108,7 +112,7 @@ jobs:
             VITE_GOOGLE_CLIENT_ID=${{ secrets.VITE_GOOGLE_CLIENT_ID }}
 
       - name: Build and push Backend image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./backend
           push: true
@@ -124,39 +128,53 @@ jobs:
     environment: VPS_HOST
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Set lower case owner name
-        run: |
-          echo "OWNER_LC=${OWNER,,}" >>${GITHUB_ENV}
+      # Plain OpenSSH on the runner: the private key is never handed to third-party
+      # action code, and the server is checked against the host keys committed in
+      # deploy/known_hosts (StrictHostKeyChecking=yes), so a spoofed server is refused.
+      - name: Set up SSH
         env:
-          OWNER: '${{ github.repository_owner }}'
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          cp deploy/known_hosts ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            User $VPS_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+            ConnectTimeout 20
+          EOF
 
-      - name: Create app directory and copy files
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          source: "docker-compose.yml"
-          target: "~/chess-app"
+      - name: Copy compose file
+        run: |
+          ssh vps 'mkdir -p ~/chess-app'
+          scp docker-compose.yml vps:chess-app/docker-compose.yml
 
-      - name: SSH into VPS and deploy
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            cd ~/chess-app
-            # Cleanly recreate .env from CI secrets
-            echo "GOOGLE_CLIENT_ID=${{ secrets.VITE_GOOGLE_CLIENT_ID }}" > .env
-            echo "JWT_SECRET=${{ secrets.JWT_SECRET }}" >> .env
-            echo "DOMAIN=chess.phuman.me" >> .env
-            echo "LETSENCRYPT_EMAIL=${{ secrets.LETSENCRYPT_EMAIL }}" >> .env
-            echo "GITHUB_USERNAME=${{ env.OWNER_LC }}" >> .env
+      # Secrets go to the server over SSH stdin, never on a command line.
+      - name: Deploy
+        env:
+          OWNER: ${{ github.repository_owner }}
+          GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          LETSENCRYPT_EMAIL: ${{ secrets.LETSENCRYPT_EMAIL }}
+        run: |
+          {
+            printf 'export OWNER_LC=%q GOOGLE_CLIENT_ID=%q JWT_SECRET=%q LETSENCRYPT_EMAIL=%q\n' \
+              "${OWNER,,}" "$GOOGLE_CLIENT_ID" "$JWT_SECRET" "$LETSENCRYPT_EMAIL"
+            cat deploy/remote-deploy.sh
+          } | ssh vps 'bash -s'
 
-            docker compose pull
-            # --wait fails this step if a container's healthcheck never passes.
-            docker compose up -d --wait --wait-timeout 180
-            docker image prune -f
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
