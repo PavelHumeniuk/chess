@@ -29,7 +29,7 @@ The husky pre-commit hook runs frontend lint and frontend tests (`--run`). CI (`
 
 CI installs with `npm ci --legacy-peer-deps`, which skips peer-only packages: anything tests import (e.g. `@testing-library/dom`) must be a direct dependency. Reproduce CI with `rm -rf node_modules && npm ci --legacy-peer-deps`, and temporarily move the repo-root `node_modules` aside: Node resolves packages upward, so a stray package there (it once held `vite`) hides missing dependencies that CI, which never installs the root, will hit.
 
-Stack: Express 5, Vitest 5, ESLint 10 (flat config). TypeScript stays on 5.9 because `typescript-eslint` doesn't support TS ≥ 6.1 yet. jest-dom is loaded via `@testing-library/jest-dom/vitest` in `src/test/setup.ts`.
+Stack: Express 5, Vitest 5, ESLint 10 (flat config). `better-sqlite3` is pinned to 12.x: 13.x ships no prebuilt binaries and compiles with node-gyp, which the slim backend image can't do (no Python or C++ toolchain). CI's test job and macOS can compile it, so only the Docker build would fail. TypeScript stays on 5.9 because `typescript-eslint` doesn't support TS ≥ 6.1 yet. jest-dom is loaded via `@testing-library/jest-dom/vitest` in `src/test/setup.ts`.
 
 ## Architecture
 
