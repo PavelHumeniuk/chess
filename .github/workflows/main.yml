@@ -167,11 +167,10 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          LETSENCRYPT_EMAIL: ${{ secrets.LETSENCRYPT_EMAIL }}
         run: |
           {
-            printf 'export OWNER_LC=%q GOOGLE_CLIENT_ID=%q JWT_SECRET=%q LETSENCRYPT_EMAIL=%q\n' \
-              "${OWNER,,}" "$GOOGLE_CLIENT_ID" "$JWT_SECRET" "$LETSENCRYPT_EMAIL"
+            printf 'export OWNER_LC=%q GOOGLE_CLIENT_ID=%q JWT_SECRET=%q\n' \
+              "${OWNER,,}" "$GOOGLE_CLIENT_ID" "$JWT_SECRET"
             cat deploy/remote-deploy.sh
           } | ssh vps 'bash -s'
 

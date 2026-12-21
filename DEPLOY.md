@@ -1,12 +1,12 @@
 # Advanced Deployment Guide (Traefik + Docker Compose)
 
-This project is now structured as a monorepo with separate `frontend` and `backend` services, orchestrated by Traefik for SSL and routing.
+This project is now structured as a monorepo with separate `frontend` and `backend` services, routed by a shared Traefik that also handles SSL.
 
 ## Architecture
 
 - **Frontend**: React served by Nginx (Port 80 internally).
 - **Backend**: Node.js + Stockfish (Port 3001 internally).
-- **Reverse Proxy**: Traefik (Ports 80/443 externally).
+- **Reverse Proxy**: a standalone Traefik in `~/proxy` on the VPS (ports 80/443), shared by all phuman.me sites. It is not part of this project: stopping chess does not affect the other sites. The two are joined by the external Docker network `proxy`. Its files are in the `DeepMine` repository, `infra/proxy/`.
 - **Persistent volume**: SQLite database only.
 - **Bundled content**: `polgar_puzzles.json` and `endgames.json` are copied into the backend image during build and loaded from `dist/data` at runtime.
 
@@ -50,7 +50,6 @@ cd ~/chess-app
 ## 3. Configuration
 Create a `.env` file on your VPS:
 ```env
-LETSENCRYPT_EMAIL=your-email@example.com
 GITHUB_USERNAME=your-github-username
 DOMAIN=chess.yourdomain.com
 GOOGLE_CLIENT_ID=your-google-oauth-client-id
@@ -67,7 +66,6 @@ Add the following Secrets to the `VPS_HOST` **environment** of the repository (*
 | `VPS_SSH_KEY` | Private key of the dedicated deploy key (below), not your personal key. |
 | `VITE_GOOGLE_CLIENT_ID` | Google OAuth client id; baked into the frontend image and written to the VPS `.env` as `GOOGLE_CLIENT_ID`. |
 | `JWT_SECRET` | Session signing secret (`openssl rand -hex 32`). The backend refuses to start in production without it. |
-| `LETSENCRYPT_EMAIL` | Contact email for Let's Encrypt certificates. |
 
 Note: every deploy rewrites `~/chess-app/.env` on the VPS from these secrets, so change values here, not on the server.
 
@@ -99,7 +97,7 @@ To revoke it, delete the `chess-deploy` line from `/root/.ssh/authorized_keys` o
    - Build and push Docker images to **GitHub Container Registry (GHCR)**.
    - SSH into your VPS and pull the latest images.
    - Run `docker compose up -d`.
-   - Traefik will automatically provision an SSL certificate via Let's Encrypt.
+   - The Traefik in `~/proxy` (must be running) will automatically provision an SSL certificate via Let's Encrypt.
 
 ### Content Update Note
 
